@@ -3,7 +3,7 @@
 
 import argparse
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -16,12 +16,20 @@ import sys
 import tempfile
 import time
 
+from kiosk_check import (
+    COOKIE_ON_DISK,
+    FIRST_VISIT,
+    RETURN_VISIT,
+    await_page,
+    fixture_url,
+)
+
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[1]
 CACHE = ROOT / ".cache" / "alpine-vm"
 ALPINE_VERSION = "3.25.1"
 ALPINE_BRANCH = f"v{ALPINE_VERSION.rsplit('.', 1)[0]}"
-PACKAGES = ("cage", "seatd", "wayland-utils")
+PACKAGES = ("cage", "firefox-esr", "greetd", "seatd", "wayland-utils")
 HOST = "oktomusic-vm"
 
 
@@ -67,7 +75,7 @@ def qemu(state, network, *args, **kwargs):
         "-machine",
         "accel=kvm:tcg",
         "-m",
-        "1024",
+        "2048",
         "-smp",
         "2",
         "-drive",
@@ -218,7 +226,7 @@ def await_ssh(state, guest):
     raise RuntimeError("Could not connect to the installed Alpine guest over SSH.")
 
 
-def apply(state, *, test=False):
+def apply(state, *, test_url=None):
     # Install the artifact rather than adding source directories to Ansible's path.
     with tempfile.TemporaryDirectory(dir=CACHE) as build_dir:
         build = Path(build_dir)
@@ -245,12 +253,14 @@ def apply(state, *, test=False):
             state / "inventory.json",
             ROOT / "playbooks/kiosk.yml",
         )
+        if test_url is not None:
+            play += ("--extra-vars", json.dumps({"kiosk_url": test_url}))
         run(*play, env=env)
         ssh(state, "apk", "info", "--exists", *PACKAGES, check=True)
         print("Installed kiosk package versions:", flush=True)
         ssh(state, "apk", "list", "--installed", *PACKAGES, check=True)
 
-        if test:
+        if test_url is not None:
             rerun = subprocess.run(play, env=env, stdout=subprocess.PIPE, text=True)
             print(rerun.stdout, end="", flush=True)
             rerun.check_returncode()
@@ -258,6 +268,50 @@ def apply(state, *, test=False):
                 rf"^{HOST}\s+: ok=\d+\s+changed=0\s", rerun.stdout, re.MULTILINE
             ):
                 raise RuntimeError("Reapplying the role did not report zero changes.")
+
+        print("Rebooting the guest into the kiosk...", flush=True)
+        run(
+            "ansible",
+            "-i",
+            state / "inventory.json",
+            HOST,
+            "-m",
+            "ansible.builtin.reboot",
+            "-a",
+            "reboot_command=/sbin/reboot reboot_timeout=120",
+            env=env,
+        )
+
+
+def verify_kiosk(state, guest):
+    try:
+        await_page(state, guest, FIRST_VISIT)
+        # Firefox persists cookies asynchronously; only restart after its write.
+        ssh(
+            state,
+            "/usr/bin/python3 -",
+            input=COOKIE_ON_DISK,
+            text=True,
+            timeout=40,
+            check=True,
+        )
+        print(
+            "Verified the fullscreen kiosk after boot. Restarting Firefox...",
+            flush=True,
+        )
+        ssh(
+            state,
+            'pkill -TERM -u "$(id -u oktomusic-kiosk)" -x firefox-esr',
+            check=True,
+        )
+        await_page(state, guest, RETURN_VISIT)
+        print(
+            "Verified the fullscreen page and persistent Firefox cookie after restart.",
+            flush=True,
+        )
+    except RuntimeError, subprocess.SubprocessError:
+        ssh(state, "tail -n 40 /var/lib/oktomusic-kiosk/session.log", timeout=10)
+        raise
 
 
 def boot(arch, port, *, test):
@@ -272,14 +326,20 @@ def boot(arch, port, *, test):
             )
             install_alpine(state, iso)
             print("Booting the installed Alpine guest...", flush=True)
-            with qemu(
-                state,
-                f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22",
-                "-display",
-                "none" if test else "gtk",
-                "-serial",
-                "file:guest.log",
-            ) as guest:
+            with (
+                fixture_url() if test else nullcontext() as test_url,
+                qemu(
+                    state,
+                    f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22",
+                    "-display",
+                    "none" if test else "gtk",
+                    "-vga",
+                    "virtio",
+                    "-serial",
+                    "file:guest.log",
+                    *(("-qmp", "unix:qmp.sock,server=on,wait=off") if test else ()),
+                ) as guest,
+            ):
                 await_ssh(state, guest)
                 guest_arch = ssh(
                     state,
@@ -305,8 +365,10 @@ def boot(arch, port, *, test):
                             raise RuntimeError(
                                 f"Expected {package} to be absent on the base guest."
                             )
-                apply(state, test=test)
-                if not test:
+                apply(state, test_url=test_url)
+                if test:
+                    verify_kiosk(state, guest)
+                else:
                     print(
                         f"SSH: {shlex.join(['ssh', '-F', str(state / 'ssh_config'), HOST])}"
                     )
@@ -329,17 +391,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     for action, help_text in (
-        ("start", "Install a VM, apply the role and leave the console window open"),
-        ("test", "Install and verify a fresh VM headlessly, then shut it down"),
+        ("start", "Install a VM, apply the role and show the kiosk after reboot"),
+        ("test", "Verify kiosk boot and Firefox profile persistence headlessly"),
     ):
         command = commands.add_parser(action, help=help_text)
         command.add_argument("--arch", choices=("x86_64", "x86"), default="x86_64")
         command.add_argument(
             "--port", type=int, default=2222, help="Local SSH port (default: 2222)"
         )
-    commands.add_parser("apply", help="Reapply the role to a running VM").add_argument(
-        "guest_dir", type=Path
-    )
+    commands.add_parser(
+        "apply", help="Reapply the role and reboot a running VM"
+    ).add_argument("guest_dir", type=Path)
     args = parser.parse_args()
     CACHE.mkdir(parents=True, exist_ok=True)
     try:

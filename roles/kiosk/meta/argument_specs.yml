@@ -1,0 +1,9 @@
+---
+argument_specs:
+  main:
+    short_description: Boot Alpine Linux into a Firefox ESR kiosk.
+    options:
+      kiosk_url:
+        type: str
+        description: HTTP or HTTPS URL opened by Firefox ESR.
+        default: https://afcms.dev

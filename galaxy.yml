@@ -5,7 +5,7 @@ version: 1.0.0
 readme: README.md
 authors:
   - AFCMS <afcm.contact@gmail.com>
-description: Provision Alpine Linux systems for Oktomusic kiosks.
+description: Boot Alpine Linux systems into a Wayland Firefox ESR kiosk for Oktomusic.
 license:
   - MIT
 tags:

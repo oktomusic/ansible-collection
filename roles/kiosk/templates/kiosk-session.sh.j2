@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+umask 077
+
+# The Wayland socket is per session, but the Firefox profile is on disk.
+XDG_RUNTIME_DIR=$(mktemp -d /tmp/oktomusic-kiosk.XXXXXX)
+export XDG_RUNTIME_DIR
+export XDG_SESSION_TYPE=wayland
+export LIBSEAT_BACKEND=seatd
+export MOZ_ENABLE_WAYLAND=1
+
+cage_pid=
+trap 'rmdir "$XDG_RUNTIME_DIR" 2>/dev/null || :' EXIT
+trap '
+    if [ -n "$cage_pid" ]; then
+        kill "$cage_pid" 2>/dev/null || :
+        wait "$cage_pid" 2>/dev/null || :
+    fi
+    exit 0
+' HUP INT TERM
+
+while :; do
+    cage -- firefox-esr --no-remote --profile "$HOME/firefox" --kiosk {{ kiosk_url | ansible.builtin.quote }} \
+        >"$HOME/session.log" 2>&1 &
+    cage_pid=$!
+    wait "$cage_pid" || :
+    cage_pid=
+    # greetd autologin is one-shot. Relaunch the kiosk here if its client exits.
+    sleep 3
+done

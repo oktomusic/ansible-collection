@@ -4,11 +4,106 @@
     that: ansible_facts['distribution'] == 'Alpine'
     fail_msg: The Oktomusic kiosk role currently supports Alpine Linux only.
 
-- name: Install Wayland kiosk packages
+- name: Validate the kiosk URL
+  ansible.builtin.assert:
+    that: kiosk_url is match('^https?://[^/\s?#]+[^\s]*$')
+    fail_msg: kiosk_url must be an HTTP or HTTPS URL without whitespace.
+
+- name: Install Wayland and Firefox kiosk packages
   community.general.apk:
     name:
       - cage
+      - dbus
+      - dbus-openrc
+      - eudev
+      - firefox-esr
+      - font-dejavu
+      - greetd
+      - greetd-agreety
+      - greetd-openrc
+      - mesa-dri-gallium
       - seatd
+      - seatd-openrc
+      - udev-init-scripts
+      - udev-init-scripts-openrc
       - wayland-utils
     state: present
     no_cache: true
+
+- name: Configure udev for Wayland device discovery
+  ansible.builtin.command: setup-devd udev
+  args:
+    creates: /etc/runlevels/default/udev-postmount
+
+- name: Create the kiosk user's primary group
+  ansible.builtin.group:
+    name: oktomusic-kiosk
+    system: true
+
+- name: Create an unprivileged kiosk account
+  ansible.builtin.user:
+    name: oktomusic-kiosk
+    group: oktomusic-kiosk
+    groups:
+      - seat
+      - video
+    home: /var/lib/oktomusic-kiosk
+    create_home: false
+    shell: /bin/sh
+    password_lock: true
+    system: true
+
+- name: Create private kiosk state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: oktomusic-kiosk
+    group: oktomusic-kiosk
+    mode: "0700"
+  loop:
+    - /var/lib/oktomusic-kiosk
+    - /var/lib/oktomusic-kiosk/firefox
+
+- name: Create kiosk configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /usr/local/bin
+    - /etc/firefox/policies
+
+- name: Suppress Firefox first-run and update prompts
+  ansible.builtin.copy:
+    src: firefox-policies.json
+    dest: /etc/firefox/policies/policies.json
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the kiosk session launcher
+  ansible.builtin.template:
+    src: kiosk-session.sh.j2
+    dest: /usr/local/bin/oktomusic-kiosk-session
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure greetd to start the kiosk on tty7
+  ansible.builtin.copy:
+    src: greetd.toml
+    dest: /etc/greetd/config.toml
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Enable the kiosk services at boot
+  ansible.builtin.service:
+    name: "{{ item }}"
+    enabled: true
+  loop:
+    - dbus
+    - seatd
+    - greetd

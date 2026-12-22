@@ -1,0 +1,10 @@
+[terminal]
+vt = 7
+
+[initial_session]
+command = "dbus-run-session -- /usr/local/bin/oktomusic-kiosk-session"
+user = "oktomusic-kiosk"
+
+[default_session]
+command = "agreety --cmd /bin/sh"
+user = "greetd"

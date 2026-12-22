@@ -1,5 +1,5 @@
 ---
-- name: Install Oktomusic kiosk packages
+- name: Configure the Oktomusic kiosk
   hosts: all
   become: true
   roles:
