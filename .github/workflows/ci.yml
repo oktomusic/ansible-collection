@@ -37,6 +37,13 @@ jobs:
       - name: Build collection
         run: uv run --locked ansible-galaxy collection build --force --output-path dist
 
+      - name: Upload collection artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          archive: false
+
   alpine:
     name: Alpine VM (${{ matrix.arch }})
     runs-on: ubuntu-latest
