@@ -9,6 +9,10 @@ kiosk_thorium_assets:
     variant: i386
     debian_arch: i386
     sha256: 98830e1b76c19e0dcca41f7c1e892d4e35ec361ecde6c0e14d11b095fe91aa2f
+  aarch64:
+    variant: arm64
+    debian_arch: arm64
+    sha256: e57ff64358587075558f029818254b15fb32d063da8afa5bcd51239b2df493ce
 kiosk_thorium_path: "/opt/oktomusic-kiosk/thorium-{{ kiosk_thorium_version }}"
 kiosk_thorium_runtime: "{{ kiosk_thorium_path | dirname }}/debian-bookworm"
 kiosk_browser_paths:

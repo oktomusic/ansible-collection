@@ -9,7 +9,7 @@ argument_specs:
         default: https://afcms.dev
       kiosk_browser:
         type: str
-        description: Standalone Thorium, or Alpine's Chromium package on x86_64.
+        description: Standalone Thorium, or Alpine's Chromium package on x86_64 and aarch64.
         default: thorium
         choices:
           - thorium

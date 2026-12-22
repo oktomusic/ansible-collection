@@ -8,9 +8,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import select
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,6 +33,8 @@ ALPINE_VERSION = "3.25.1"
 ALPINE_BRANCH = f"v{ALPINE_VERSION.rsplit('.', 1)[0]}"
 PACKAGES = ("cage", "greetd", "seatd", "wayland-utils")
 HOST = "oktomusic-vm"
+ARCHITECTURES = ("x86_64", "x86", "aarch64")
+ARM_FIRMWARE = Path("/usr/share/AAVMF")
 
 
 def run(*command, **kwargs):
@@ -69,11 +73,24 @@ def installer_iso(arch):
 
 
 @contextmanager
-def qemu(state, network, *args, **kwargs):
+def qemu(state, arch, network, *args, **kwargs):
+    if arch == "aarch64":
+        accel = "kvm:tcg" if platform.machine() == "aarch64" else "tcg"
+        machine = [
+            "qemu-system-aarch64",
+            "-machine",
+            f"virt,accel={accel}",
+            "-cpu",
+            "max",
+            "-drive",
+            f"if=pflash,unit=0,format=raw,readonly=on,file={ARM_FIRMWARE / 'AAVMF_CODE.fd'}",
+            "-drive",
+            "if=pflash,unit=1,format=raw,file=efi-vars.fd",
+        ]
+    else:
+        machine = ["qemu-system-x86_64", "-machine", "accel=kvm:tcg"]
     command = [
-        "qemu-system-x86_64",
-        "-machine",
-        "accel=kvm:tcg",
+        *machine,
         "-m",
         "2048",
         "-smp",
@@ -114,7 +131,19 @@ def await_console(stream, log, token, timeout):
     raise RuntimeError(f"Alpine installer did not emit {token.decode()!r}.")
 
 
-def install_alpine(state, iso):
+def installer_boot_args(state, arch, iso):
+    if arch == "aarch64":
+        # Boot the ISO through UEFI and keep the installer-created EFI boot entry.
+        shutil.copyfile(ARM_FIRMWARE / "AAVMF_VARS.fd", state / "efi-vars.fd")
+        return (
+            "-device",
+            "virtio-scsi-pci",
+            "-drive",
+            f"if=none,id=installer,format=raw,media=cdrom,file={iso}",
+            "-device",
+            "scsi-cd,drive=installer,bootindex=0",
+        )
+
     kernel = state / "vmlinuz-virt"
     initramfs = state / "initramfs-virt"
     run(
@@ -130,26 +159,34 @@ def install_alpine(state, iso):
         "/boot/initramfs-virt",
         initramfs,
     )
+    return (
+        "-cdrom",
+        iso,
+        "-kernel",
+        kernel,
+        "-initrd",
+        initramfs,
+        "-append",
+        "modules=loop,squashfs,sd-mod,usb-storage quiet console=tty0 console=ttyS0,115200",
+    )
+
+
+def install_alpine(state, arch, iso):
+    boot_args = installer_boot_args(state, arch, iso)
     run("qemu-img", "create", "-f", "qcow2", state / "alpine.qcow2", "4G")
 
     with (
         (state / "installer.log").open("wb") as log,
         qemu(
             state,
+            arch,
             "user,model=virtio-net-pci",
             "-display",
             "none",
             "-serial",
             "stdio",
             "-no-reboot",
-            "-cdrom",
-            iso,
-            "-kernel",
-            kernel,
-            "-initrd",
-            initramfs,
-            "-append",
-            "modules=loop,squashfs,sd-mod,usb-storage quiet console=tty0 console=ttyS0,115200",
+            *boot_args,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -295,7 +332,7 @@ def verify_kiosk(state, guest, browser):
             browser,
             input=COOKIE_ON_DISK,
             text=True,
-            timeout=40,
+            timeout=75,
             check=True,
         )
         print(
@@ -327,18 +364,30 @@ def boot(arch, port, browser, *, test):
                 f"Installing Alpine {ALPINE_VERSION} ({arch}) with setup-alpine...",
                 flush=True,
             )
-            install_alpine(state, iso)
+            install_alpine(state, arch, iso)
             print("Booting the installed Alpine guest...", flush=True)
+            if arch == "aarch64":
+                # The PCI framebuffer avoids partial updates from the software-rendered virtio GPU.
+                display_devices = (
+                    "-device",
+                    "bochs-display,xres=1600,yres=900",
+                    "-device",
+                    "virtio-keyboard-pci",
+                    "-device",
+                    "virtio-tablet-pci",
+                )
+            else:
+                # With virtio-vga, GTK's small boot window overrides the preferred mode.
+                display_devices = ("-device", "VGA,xres=1600,yres=900")
             with (
                 fixture_url() if test else nullcontext() as test_url,
                 qemu(
                     state,
+                    arch,
                     f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22",
                     "-display",
                     "none" if test else "gtk",
-                    # With virtio-vga, GTK's small boot window overrides the preferred mode.
-                    "-device",
-                    "VGA,xres=1600,yres=900",
+                    *display_devices,
                     "-serial",
                     "file:guest.log",
                     *(("-qmp", "unix:qmp.sock,server=on,wait=off") if test else ()),
@@ -394,17 +443,23 @@ def boot(arch, port, browser, *, test):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    default_arch = "aarch64" if platform.machine() == "aarch64" else "x86_64"
     for action, help_text in (
         ("start", "Install a VM, apply the role and show the kiosk after reboot"),
         ("test", "Verify kiosk boot and browser profile persistence headlessly"),
     ):
         command = commands.add_parser(action, help=help_text)
-        command.add_argument("--arch", choices=("x86_64", "x86"), default="x86_64")
+        command.add_argument(
+            "--arch",
+            choices=ARCHITECTURES,
+            default=default_arch,
+            help="Alpine guest architecture (aarch64 on ARM64 hosts, x86_64 otherwise)",
+        )
         command.add_argument(
             "--browser",
             choices=("thorium", "chromium"),
             default="thorium",
-            help="Kiosk browser (default: thorium; chromium requires x86_64)",
+            help="Kiosk browser (default: thorium; chromium requires aarch64 or x86_64)",
         )
         command.add_argument(
             "--port", type=int, default=2222, help="Local SSH port (default: 2222)"
@@ -420,8 +475,8 @@ def main():
         else:
             if not 1024 <= args.port <= 65535:
                 parser.error("--port must be between 1024 and 65535")
-            if args.browser == "chromium" and args.arch != "x86_64":
-                parser.error("--browser chromium requires --arch x86_64")
+            if args.browser == "chromium" and args.arch == "x86":
+                parser.error("--browser chromium requires --arch aarch64 or x86_64")
             boot(args.arch, args.port, args.browser, test=args.action == "test")
     except KeyboardInterrupt:
         return 130

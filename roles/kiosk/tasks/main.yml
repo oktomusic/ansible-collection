@@ -17,12 +17,8 @@
 
 - name: Check that the selected browser supports this architecture
   ansible.builtin.assert:
-    that:
-      - kiosk_apk_arch.stdout in kiosk_thorium_assets
-      - kiosk_browser != 'chromium' or kiosk_apk_arch.stdout == 'x86_64'
-    fail_msg: >-
-      Thorium is supported on Alpine x86 and x86_64; Alpine's Chromium package
-      is supported on x86_64 only by this role.
+    that: kiosk_apk_arch.stdout in (kiosk_thorium_assets if kiosk_browser == 'thorium' else ['x86_64', 'aarch64'])
+    fail_msg: "{{ kiosk_browser }} is not supported on Alpine {{ kiosk_apk_arch.stdout }}."
 
 - name: Install Wayland kiosk packages
   community.general.apk:

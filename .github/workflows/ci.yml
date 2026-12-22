@@ -46,10 +46,13 @@ jobs:
 
   alpine:
     name: Alpine VM (${{ matrix.arch }}, ${{ matrix.browser }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: ${{ matrix.arch == 'aarch64' && 25 || 15 }}
     permissions:
       contents: read
+    env:
+      ALPINE_ARCH: ${{ matrix.arch }}
+      KIOSK_BROWSER: ${{ matrix.browser }}
     strategy:
       fail-fast: false
       matrix:
@@ -59,6 +62,10 @@ jobs:
           - arch: x86
             browser: thorium
           - arch: x86_64
+            browser: chromium
+          - arch: aarch64
+            browser: thorium
+          - arch: aarch64
             browser: chromium
     steps:
       - name: Checkout repository
@@ -74,10 +81,11 @@ jobs:
       - name: Install VM tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+          if [[ "$ALPINE_ARCH" == aarch64 ]]; then
+            sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils
+          else
+            sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+          fi
 
       - name: Install Alpine and verify the kiosk role
-        env:
-          ALPINE_ARCH: ${{ matrix.arch }}
-          KIOSK_BROWSER: ${{ matrix.browser }}
         run: uv run --locked python tools/alpine-vm/vm.py test --arch "$ALPINE_ARCH" --browser "$KIOSK_BROWSER"

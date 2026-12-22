@@ -21,7 +21,8 @@ import tempfile
 import time
 
 profile = Path("/var/lib/oktomusic-kiosk") / sys.argv[1] / "Default"
-deadline = time.monotonic() + 30
+# Chromium batches cookie writes; allow a full flush interval plus VM overhead.
+deadline = time.monotonic() + 60
 while time.monotonic() < deadline:
     database = profile / "Cookies"
     if not database.exists():
