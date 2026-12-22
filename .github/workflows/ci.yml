@@ -15,15 +15,55 @@ on:
 permissions: {}
 
 jobs:
-  dummy:
-    name: Dummy Job
+  collection:
+    name: Lint and build collection
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Run a one-line script
-        run: echo "This is a dummy job to ensure the workflow is valid."
-  
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Lint collection
+        run: uv run --locked ansible-lint
+
+      - name: Build collection
+        run: uv run --locked ansible-galaxy collection build --force --output-path dist
+
+  alpine:
+    name: Alpine VM (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, x86]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Install VM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+
+      - name: Install Alpine and verify the kiosk role
+        env:
+          ALPINE_ARCH: ${{ matrix.arch }}
+        run: uv run --locked python tools/alpine-vm/vm.py test --arch "$ALPINE_ARCH"

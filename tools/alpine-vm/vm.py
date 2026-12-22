@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""Install and exercise the collection on a disposable Alpine QEMU guest."""
+
+import argparse
+import base64
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+TOOLS = Path(__file__).resolve().parent
+ROOT = TOOLS.parents[1]
+CACHE = ROOT / ".cache" / "alpine-vm"
+ALPINE_VERSION = "3.25.1"
+ALPINE_BRANCH = f"v{ALPINE_VERSION.rsplit('.', 1)[0]}"
+PACKAGES = ("cage", "seatd", "wayland-utils")
+HOST = "oktomusic-vm"
+
+
+def run(*command, **kwargs):
+    return subprocess.run(command, check=True, **kwargs)
+
+
+def checksum(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def installer_iso(arch):
+    name = f"alpine-virt-{ALPINE_VERSION}-{arch}.iso"
+    checksums = (TOOLS / "SHA256SUMS").read_text().splitlines()
+    expected = {name: digest for digest, name in map(str.split, checksums)}[name]
+    iso = CACHE / name
+    if not iso.is_file() or checksum(iso) != expected:
+        with tempfile.TemporaryDirectory(dir=CACHE) as download_dir:
+            download = Path(download_dir) / name
+            run(
+                "curl",
+                "--fail",
+                "--location",
+                "--retry",
+                "3",
+                "--max-time",
+                "180",
+                "--output",
+                download,
+                f"https://dl-cdn.alpinelinux.org/alpine/{ALPINE_BRANCH}/releases/{arch}/{name}",
+            )
+            if checksum(download) != expected:
+                raise RuntimeError(f"Checksum mismatch: {name}")
+            download.replace(iso)
+    return iso
+
+
+@contextmanager
+def qemu(state, network, *args, **kwargs):
+    command = [
+        "qemu-system-x86_64",
+        "-machine",
+        "accel=kvm:tcg",
+        "-m",
+        "1024",
+        "-smp",
+        "2",
+        "-drive",
+        "file=alpine.qcow2,if=virtio,format=qcow2",
+        "-nic",
+        network,
+        "-monitor",
+        "none",
+        *args,
+    ]
+    with subprocess.Popen(command, cwd=state, **kwargs) as guest:
+        try:
+            yield guest
+        finally:
+            if guest.poll() is None:
+                guest.terminate()
+                try:
+                    guest.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    guest.kill()
+
+
+def await_console(stream, log, token, timeout):
+    deadline = time.monotonic() + timeout
+    tail = b""
+    while select.select([stream], [], [], max(0, deadline - time.monotonic()))[0]:
+        chunk = os.read(stream.fileno(), 4096)
+        if not chunk:
+            break
+        log.write(chunk)
+        if token in tail + chunk:
+            return
+        tail = (tail + chunk)[-len(token) :]
+        if time.monotonic() >= deadline:
+            break
+    raise RuntimeError(f"Alpine installer did not emit {token.decode()!r}.")
+
+
+def install_alpine(state, iso):
+    kernel = state / "vmlinuz-virt"
+    initramfs = state / "initramfs-virt"
+    run(
+        "xorriso",
+        "-osirrox",
+        "on",
+        "-indev",
+        iso,
+        "-extract",
+        "/boot/vmlinuz-virt",
+        kernel,
+        "-extract",
+        "/boot/initramfs-virt",
+        initramfs,
+    )
+    run("qemu-img", "create", "-f", "qcow2", state / "alpine.qcow2", "4G")
+
+    with (
+        (state / "installer.log").open("wb") as log,
+        qemu(
+            state,
+            "user,model=virtio-net-pci",
+            "-display",
+            "none",
+            "-serial",
+            "stdio",
+            "-no-reboot",
+            "-cdrom",
+            iso,
+            "-kernel",
+            kernel,
+            "-initrd",
+            initramfs,
+            "-append",
+            "modules=loop,squashfs,sd-mod,usb-storage quiet console=tty0 console=ttyS0,115200",
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        ) as guest,
+    ):
+        await_console(guest.stdout, log, b"login: ", 120)
+        guest.stdin.write(b"root\n")
+        guest.stdin.flush()
+        await_console(guest.stdout, log, b":~# ", 30)
+
+        payload = []
+        for source, target in (
+            ("answers", "oktomusic-answers"),
+            ("install.sh", "oktomusic-install"),
+        ):
+            content = base64.b64encode((TOOLS / source).read_bytes()).decode()
+            payload.append(f"echo {content} | base64 -d > /tmp/{target}")
+        key = shlex.quote((state / "id_ed25519.pub").read_text().strip())
+        payload.append(
+            f"ROOTSSHKEY={key} ALPINE_BRANCH={ALPINE_BRANCH} sh /tmp/oktomusic-install"
+        )
+        command = " && ".join(payload)
+        guest.stdin.write(
+            (
+                f"if {command}; then echo OKTOMUSIC_INSTALL_DONE; "
+                "else echo OKTOMUSIC_INSTALL_FAILED; fi; poweroff\n"
+            ).encode()
+        )
+        guest.stdin.flush()
+        await_console(guest.stdout, log, b"\r\nOKTOMUSIC_INSTALL_DONE\r\n", 300)
+        if guest.wait(timeout=45) != 0:
+            raise RuntimeError("The installer VM exited unsuccessfully.")
+
+
+def prepare_ssh(state, port):
+    key = state / "id_ed25519"
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
+    config = state / "ssh_config"
+    config.write_text(
+        f"Host {HOST}\n"
+        f"    HostName 127.0.0.1\n"
+        f"    Port {port}\n"
+        "    User root\n"
+        f'    IdentityFile "{key}"\n'
+        f'    UserKnownHostsFile "{state / "known_hosts"}"\n'
+        "    IdentitiesOnly yes\n"
+        "    StrictHostKeyChecking accept-new\n"
+        "    BatchMode yes\n"
+        "    ConnectTimeout 3\n"
+    )
+    guest_vars = {
+        "ansible_user": "root",
+        "ansible_become": False,
+        # Ansible includes the inventory port in its SSH multiplexing socket path.
+        "ansible_port": port,
+        "ansible_python_interpreter": "/usr/bin/python3",
+        "ansible_ssh_common_args": shlex.join(["-F", str(config)]),
+    }
+    inventory = {"all": {"hosts": {HOST: guest_vars}}}
+    (state / "inventory.json").write_text(json.dumps(inventory))
+
+
+def ssh(state, *args, **kwargs):
+    return subprocess.run(("ssh", "-F", state / "ssh_config", HOST, *args), **kwargs)
+
+
+def await_ssh(state, guest):
+    deadline = time.monotonic() + 120
+    while guest.poll() is None and time.monotonic() < deadline:
+        probe = ssh(state, "true", capture_output=True, text=True, timeout=8)
+        if probe.returncode == 0:
+            return
+        time.sleep(2)
+    raise RuntimeError("Could not connect to the installed Alpine guest over SSH.")
+
+
+def apply(state, *, test=False):
+    # Install the artifact rather than adding source directories to Ansible's path.
+    with tempfile.TemporaryDirectory(dir=CACHE) as build_dir:
+        build = Path(build_dir)
+        env = os.environ | {
+            "ANSIBLE_COLLECTIONS_PATH": str(build / "collections"),
+            "ANSIBLE_NOCOLOR": "1",
+            "ANSIBLE_NOCOWS": "1",
+            "ANSIBLE_STDOUT_CALLBACK": "default",
+        }
+        run(
+            "ansible-galaxy",
+            "collection",
+            "build",
+            "--output-path",
+            build,
+            cwd=ROOT,
+            env=env,
+        )
+        (release,) = build.glob("afcms-oktomusic-*.tar.gz")
+        run("ansible-galaxy", "collection", "install", "--no-deps", release, env=env)
+        play = (
+            "ansible-playbook",
+            "-i",
+            state / "inventory.json",
+            ROOT / "playbooks/kiosk.yml",
+        )
+        run(*play, env=env)
+        ssh(state, "apk", "info", "--exists", *PACKAGES, check=True)
+        print("Installed kiosk package versions:", flush=True)
+        ssh(state, "apk", "list", "--installed", *PACKAGES, check=True)
+
+        if test:
+            rerun = subprocess.run(play, env=env, stdout=subprocess.PIPE, text=True)
+            print(rerun.stdout, end="", flush=True)
+            rerun.check_returncode()
+            if not re.search(
+                rf"^{HOST}\s+: ok=\d+\s+changed=0\s", rerun.stdout, re.MULTILINE
+            ):
+                raise RuntimeError("Reapplying the role did not report zero changes.")
+
+
+def boot(arch, port, *, test):
+    iso = installer_iso(arch)
+    with tempfile.TemporaryDirectory(prefix=f"{arch}-", dir=CACHE) as guest_dir:
+        state = Path(guest_dir)
+        try:
+            prepare_ssh(state, port)
+            print(
+                f"Installing Alpine {ALPINE_VERSION} ({arch}) with setup-alpine...",
+                flush=True,
+            )
+            install_alpine(state, iso)
+            print("Booting the installed Alpine guest...", flush=True)
+            with qemu(
+                state,
+                f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22",
+                "-display",
+                "none" if test else "gtk",
+                "-serial",
+                "file:guest.log",
+            ) as guest:
+                await_ssh(state, guest)
+                guest_arch = ssh(
+                    state,
+                    "apk --print-arch",
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                if guest_arch != arch:
+                    raise RuntimeError(f"Expected {arch}, booted {guest_arch}.")
+                ssh(state, "apk add --no-cache python3", check=True)
+                if test:
+                    for package in PACKAGES:
+                        result = ssh(
+                            state,
+                            "apk",
+                            "info",
+                            "--exists",
+                            package,
+                            capture_output=True,
+                        )
+                        if result.returncode != 1:
+                            raise RuntimeError(
+                                f"Expected {package} to be absent on the base guest."
+                            )
+                apply(state, test=test)
+                if not test:
+                    print(
+                        f"SSH: {shlex.join(['ssh', '-F', str(state / 'ssh_config'), HOST])}"
+                    )
+                    print(
+                        f"Reapply: {shlex.join(['uv', 'run', '--locked', 'python', str(TOOLS / 'vm.py'), 'apply', guest_dir])}",
+                        flush=True,
+                    )
+                    if guest.wait() != 0:
+                        raise RuntimeError("The Alpine VM exited unsuccessfully.")
+        except RuntimeError, subprocess.SubprocessError:
+            for name in ("installer.log", "guest.log"):
+                log = state / name
+                if log.exists():
+                    print(f"--- {name} (tail) ---", file=sys.stderr)
+                    print(log.read_text(errors="replace")[-5000:], file=sys.stderr)
+            raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action, help_text in (
+        ("start", "Install a VM, apply the role and leave the console window open"),
+        ("test", "Install and verify a fresh VM headlessly, then shut it down"),
+    ):
+        command = commands.add_parser(action, help=help_text)
+        command.add_argument("--arch", choices=("x86_64", "x86"), default="x86_64")
+        command.add_argument(
+            "--port", type=int, default=2222, help="Local SSH port (default: 2222)"
+        )
+    commands.add_parser("apply", help="Reapply the role to a running VM").add_argument(
+        "guest_dir", type=Path
+    )
+    args = parser.parse_args()
+    CACHE.mkdir(parents=True, exist_ok=True)
+    try:
+        if args.action == "apply":
+            apply(args.guest_dir.resolve())
+        else:
+            if not 1024 <= args.port <= 65535:
+                parser.error("--port must be between 1024 and 65535")
+            boot(args.arch, args.port, test=args.action == "test")
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

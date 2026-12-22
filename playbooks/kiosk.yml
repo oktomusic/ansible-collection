@@ -1,0 +1,6 @@
+---
+- name: Install Oktomusic kiosk packages
+  hosts: all
+  become: true
+  roles:
+    - afcms.oktomusic.kiosk

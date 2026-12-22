@@ -1,0 +1,29 @@
+---
+namespace: afcms
+name: oktomusic
+version: 1.0.0
+readme: README.md
+authors:
+  - AFCMS <afcm.contact@gmail.com>
+description: Provision Alpine Linux systems for Oktomusic kiosks.
+license:
+  - MIT
+tags:
+  - linux
+  - alpine
+  - kiosk
+  - wayland
+dependencies:
+  community.general: ">=14.0.0"
+repository: https://github.com/oktomusic/ansible-collection
+issues: https://github.com/oktomusic/ansible-collection/issues
+build_ignore:
+  - ".*"
+  - dist
+  - node_modules
+  - oxfmt.config.ts
+  - package.json
+  - pnpm-lock.yaml
+  - pyproject.toml
+  - tools
+  - uv.lock

@@ -6,3 +6,6 @@ readme = "README.md"
 authors = [{ name = "AFCMS", email = "afcm.contact@gmail.com" }]
 requires-python = ">=3.14"
 dependencies = ["ansible>=15.1.0"]
+
+[dependency-groups]
+dev = ["ansible-lint>=26.11.1"]

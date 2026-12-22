@@ -1,0 +1,19 @@
+# Answer file for a disposable VM; its only disk is a new /dev/vda.
+KEYMAPOPTS=none
+HOSTNAMEOPTS=oktomusic-vm
+DEVDOPTS=mdev
+INTERFACESOPTS='auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+'
+TIMEZONEOPTS=UTC
+PROXYOPTS=none
+NTPOPTS=none
+APKREPOSOPTS="https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/main https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/community"
+USEROPTS=none
+SSHDOPTS=openssh
+DISKOPTS='-m sys -s 0 /dev/vda'
+LBUOPTS=none
+APKCACHEOPTS=none

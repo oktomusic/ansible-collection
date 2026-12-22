@@ -1,0 +1,14 @@
+---
+- name: Ensure the target runs Alpine Linux
+  ansible.builtin.assert:
+    that: ansible_facts['distribution'] == 'Alpine'
+    fail_msg: The Oktomusic kiosk role currently supports Alpine Linux only.
+
+- name: Install Wayland kiosk packages
+  community.general.apk:
+    name:
+      - cage
+      - seatd
+      - wayland-utils
+    state: present
+    no_cache: true
