@@ -2,12 +2,11 @@
 set -eu
 umask 077
 
-# The Wayland socket is per session, but the Firefox profile is on disk.
+# The Wayland socket is per session, but the browser profile is on disk.
 XDG_RUNTIME_DIR=$(mktemp -d /tmp/oktomusic-kiosk.XXXXXX)
 export XDG_RUNTIME_DIR
 export XDG_SESSION_TYPE=wayland
 export LIBSEAT_BACKEND=seatd
-export MOZ_ENABLE_WAYLAND=1
 
 cage_pid=
 trap 'rmdir "$XDG_RUNTIME_DIR" 2>/dev/null || :' EXIT
@@ -20,7 +19,9 @@ trap '
 ' HUP INT TERM
 
 while :; do
-    cage -- firefox-esr --no-remote --profile "$HOME/firefox" --kiosk {{ kiosk_url | ansible.builtin.quote }} \
+    cage -- {{ kiosk_browser_paths[kiosk_browser] | ansible.builtin.quote }} \
+        --ozone-platform=wayland --no-first-run --no-default-browser-check \
+        --user-data-dir="$HOME/{{ kiosk_browser }}" --kiosk {{ kiosk_url | ansible.builtin.quote }} \
         >"$HOME/session.log" 2>&1 &
     cage_pid=$!
     wait "$cage_pid" || :

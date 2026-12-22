@@ -1,13 +1,24 @@
 # Oktomusic Ansible Collection
 
-`afcms.oktomusic.kiosk` boots Alpine Linux into a fullscreen Firefox ESR
-session on Wayland. It opens `https://afcms.dev` by default; set `kiosk_url`
-to another HTTP or HTTPS URL in your inventory or playbook. The role does
-not install the Oktomusic server. Alpine 3.25 is tested on `x86_64` and `x86`.
+`afcms.oktomusic.kiosk` boots Alpine Linux 3.25 into a fullscreen Wayland
+kiosk. It opens `https://afcms.dev` by default; set `kiosk_url` to another
+HTTP or HTTPS URL. The role does not install the Oktomusic server.
 
-The kiosk runs as the unprivileged `oktomusic-kiosk` user. Firefox uses the
-same profile at `/var/lib/oktomusic-kiosk/firefox` across browser restarts,
-role reruns, and reboots. If Firefox exits, the kiosk relaunches it.
+The default, `kiosk_browser: thorium`, installs the standalone ZIP from
+[Thorium M159.0.8154.74](https://github.com/gz83/thorium/releases/tag/M159.0.8154.74)
+and checks its SHA-256 digest. It selects the SSE3 build for `x86_64` and the
+i386 build for `x86`. Thorium needs glibc, so the role installs a minimal
+Debian 12 userspace from signed packages and runs the browser inside it with
+Bubblewrap and the Chromium sandbox enabled. Alpine remains the host OS;
+its kernel must support unprivileged user namespaces. On `x86_64`, set
+`kiosk_browser: chromium` to install Chromium from Alpine's `community`
+repository instead, with no separate userspace.
+
+The kiosk runs as the unprivileged `oktomusic-kiosk` user. Thorium and
+Chromium have separate persistent profiles at `/var/lib/oktomusic-kiosk/thorium`
+and `/var/lib/oktomusic-kiosk/chromium`. The kiosk relaunches the browser if it
+exits and reuses its profile. Existing Firefox profiles are left intact;
+cookies and sign-in state are not migrated between browsers.
 
 ## Try it in a VM
 
@@ -34,20 +45,20 @@ uv run --locked python tools/alpine-vm/vm.py start
 This caches the verified Alpine 3.25.1 Virtual ISO and runs `setup-alpine`
 with the [answer file](tools/alpine-vm/answers) on a fresh virtual disk. It
 applies the playbook over SSH, prints the installed package versions, and
-reboots the guest into Firefox in the QEMU window. It uses KVM when available
-and can fall back to software emulation.
+reboots the guest into the kiosk in the QEMU window at 1600×900. It uses KVM
+when available and can fall back to software emulation.
 
-Pass `--arch x86` for the 32-bit guest, or `--port 2223` if local port 2222 is
-busy. The launcher prints commands to SSH into the guest or rebuild and
-reapply the role and reboot on the same VM disk. Closing the window or
-pressing Ctrl+C discards that disk, including the test VM's Firefox profile;
-the installer ISO stays cached.
+Pass `--arch x86` for the 32-bit guest, `--browser chromium` for Alpine
+Chromium on the 64-bit guest, or `--port 2223` if local port 2222 is busy.
+The launcher prints commands to SSH into the guest or reapply the role and
+reboot on the same disk. Closing the window or pressing Ctrl+C discards that
+disk and its browser profile; the installer ISO stays cached.
 
 ## Apply to an existing Alpine host
 
 Run `setup-alpine` first. The target needs SSH, Python 3, and the Alpine
 `main` and `community` repositories enabled. Use disk-backed storage for the
-Firefox profile if it should survive a system reboot. Connect as root or
+browser profile if it should survive a system reboot. Connect as root or
 configure privilege escalation in your inventory. The role leaves repository
 settings alone.
 
@@ -57,8 +68,9 @@ uv run --locked ansible-galaxy collection install --force --no-deps dist/afcms-o
 uv run --locked ansible-playbook -i inventory.yml playbooks/kiosk.yml -e 'kiosk_url=https://afcms.dev'
 ```
 
-Reboot the target to start the kiosk or pick up a changed URL. The role
-enables the services at boot; it does not reboot the target itself.
+To use Alpine's Chromium on an x86-64 target, add `-e kiosk_browser=chromium`
+or set it in inventory. Reboot the target to start the kiosk or pick up a
+changed browser or URL. The role does not reboot the target itself.
 
 The locked controller environment already includes `community.general`.
 When installing the collection outside that environment, omit `--no-deps`
@@ -71,9 +83,10 @@ uv run --locked ansible-lint
 uv run --locked ansible-galaxy collection build --force --output-path dist
 uv run --locked python tools/alpine-vm/vm.py test --arch x86_64
 uv run --locked python tools/alpine-vm/vm.py test --arch x86
+uv run --locked python tools/alpine-vm/vm.py test --arch x86_64 --browser chromium
 ```
 
 CI runs the same commands. Each headless VM test starts with a clean guest,
 applies the built collection with a local test URL, and checks that a second
 apply makes no changes. It then verifies the rendered page after boot and
-checks that Firefox still has the page's cookie after a browser restart.
+checks that the browser still has the page's cookie after a kiosk restart.

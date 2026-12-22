@@ -29,7 +29,7 @@ ROOT = TOOLS.parents[1]
 CACHE = ROOT / ".cache" / "alpine-vm"
 ALPINE_VERSION = "3.25.1"
 ALPINE_BRANCH = f"v{ALPINE_VERSION.rsplit('.', 1)[0]}"
-PACKAGES = ("cage", "firefox-esr", "greetd", "seatd", "wayland-utils")
+PACKAGES = ("cage", "greetd", "seatd", "wayland-utils")
 HOST = "oktomusic-vm"
 
 
@@ -184,7 +184,7 @@ def install_alpine(state, iso):
             raise RuntimeError("The installer VM exited unsuccessfully.")
 
 
-def prepare_ssh(state, port):
+def prepare_ssh(state, port, browser):
     key = state / "id_ed25519"
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
     config = state / "ssh_config"
@@ -207,6 +207,7 @@ def prepare_ssh(state, port):
         "ansible_port": port,
         "ansible_python_interpreter": "/usr/bin/python3",
         "ansible_ssh_common_args": shlex.join(["-F", str(config)]),
+        "kiosk_browser": browser,
     }
     inventory = {"all": {"hosts": {HOST: guest_vars}}}
     (state / "inventory.json").write_text(json.dumps(inventory))
@@ -283,30 +284,32 @@ def apply(state, *, test_url=None):
         )
 
 
-def verify_kiosk(state, guest):
+def verify_kiosk(state, guest, browser):
     try:
         await_page(state, guest, FIRST_VISIT)
-        # Firefox persists cookies asynchronously; only restart after its write.
+        # Cookies are persisted asynchronously; only restart after the write.
         ssh(
             state,
-            "/usr/bin/python3 -",
+            "/usr/bin/python3",
+            "-",
+            browser,
             input=COOKIE_ON_DISK,
             text=True,
             timeout=40,
             check=True,
         )
         print(
-            "Verified the fullscreen kiosk after boot. Restarting Firefox...",
+            "Verified the fullscreen kiosk after boot. Restarting the session...",
             flush=True,
         )
         ssh(
             state,
-            'pkill -TERM -u "$(id -u oktomusic-kiosk)" -x firefox-esr',
+            'pkill -TERM -u "$(id -u oktomusic-kiosk)" -x cage',
             check=True,
         )
         await_page(state, guest, RETURN_VISIT)
         print(
-            "Verified the fullscreen page and persistent Firefox cookie after restart.",
+            "Verified the fullscreen page and persistent browser cookie after restart.",
             flush=True,
         )
     except RuntimeError, subprocess.SubprocessError:
@@ -314,12 +317,12 @@ def verify_kiosk(state, guest):
         raise
 
 
-def boot(arch, port, *, test):
+def boot(arch, port, browser, *, test):
     iso = installer_iso(arch)
     with tempfile.TemporaryDirectory(prefix=f"{arch}-", dir=CACHE) as guest_dir:
         state = Path(guest_dir)
         try:
-            prepare_ssh(state, port)
+            prepare_ssh(state, port, browser)
             print(
                 f"Installing Alpine {ALPINE_VERSION} ({arch}) with setup-alpine...",
                 flush=True,
@@ -333,8 +336,9 @@ def boot(arch, port, *, test):
                     f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22",
                     "-display",
                     "none" if test else "gtk",
-                    "-vga",
-                    "virtio",
+                    # With virtio-vga, GTK's small boot window overrides the preferred mode.
+                    "-device",
+                    "VGA,xres=1600,yres=900",
                     "-serial",
                     "file:guest.log",
                     *(("-qmp", "unix:qmp.sock,server=on,wait=off") if test else ()),
@@ -367,7 +371,7 @@ def boot(arch, port, *, test):
                             )
                 apply(state, test_url=test_url)
                 if test:
-                    verify_kiosk(state, guest)
+                    verify_kiosk(state, guest, browser)
                 else:
                     print(
                         f"SSH: {shlex.join(['ssh', '-F', str(state / 'ssh_config'), HOST])}"
@@ -392,10 +396,16 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     for action, help_text in (
         ("start", "Install a VM, apply the role and show the kiosk after reboot"),
-        ("test", "Verify kiosk boot and Firefox profile persistence headlessly"),
+        ("test", "Verify kiosk boot and browser profile persistence headlessly"),
     ):
         command = commands.add_parser(action, help=help_text)
         command.add_argument("--arch", choices=("x86_64", "x86"), default="x86_64")
+        command.add_argument(
+            "--browser",
+            choices=("thorium", "chromium"),
+            default="thorium",
+            help="Kiosk browser (default: thorium; chromium requires x86_64)",
+        )
         command.add_argument(
             "--port", type=int, default=2222, help="Local SSH port (default: 2222)"
         )
@@ -410,7 +420,9 @@ def main():
         else:
             if not 1024 <= args.port <= 65535:
                 parser.error("--port must be between 1024 and 65535")
-            boot(args.arch, args.port, test=args.action == "test")
+            if args.browser == "chromium" and args.arch != "x86_64":
+                parser.error("--browser chromium requires --arch x86_64")
+            boot(args.arch, args.port, args.browser, test=args.action == "test")
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:

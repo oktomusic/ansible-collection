@@ -1,4 +1,4 @@
-"""Verify rendered kiosk output and persistent Firefox state without a real site."""
+"""Verify rendered kiosk output and persistent browser state without a real site."""
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,15 +16,19 @@ COOKIE_ON_DISK = """\
 from pathlib import Path
 import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 
-database = Path("/var/lib/oktomusic-kiosk/firefox/cookies.sqlite")
-wal = database.with_name(database.name + "-wal")
+profile = Path("/var/lib/oktomusic-kiosk") / sys.argv[1] / "Default"
 deadline = time.monotonic() + 30
 while time.monotonic() < deadline:
+    database = profile / "Cookies"
+    if not database.exists():
+        database = profile / "Network" / "Cookies"
+    wal = database.with_name(database.name + "-wal")
     try:
-        # Firefox locks its live database. Inspect only a disposable copy.
+        # Inspect a disposable copy, not the browser's live database.
         with tempfile.TemporaryDirectory() as folder:
             snapshot = Path(folder) / database.name
             shutil.copyfile(database, snapshot)
@@ -32,15 +36,15 @@ while time.monotonic() < deadline:
                 shutil.copyfile(wal, Path(folder) / wal.name)
             with sqlite3.connect(f"file:{snapshot}?mode=ro", uri=True) as db:
                 row = db.execute(
-                    "SELECT 1 FROM moz_cookies WHERE name = ? AND value = ?",
-                    ("oktomusic_kiosk_test", "visited"),
+                    "SELECT 1 FROM cookies WHERE host_key = ? AND name = ?",
+                    ("10.0.2.2", "oktomusic_kiosk_test"),
                 ).fetchone()
         if row:
             raise SystemExit(0)
     except (OSError, sqlite3.DatabaseError):
         pass
     time.sleep(1)
-raise SystemExit("Firefox did not write the test cookie to its profile.")
+raise SystemExit("The browser did not write the test cookie to its profile.")
 """
 
 
@@ -121,6 +125,10 @@ def await_page(state, guest, color):
             3 * ((height * row // 20) * width + width // 3) for row in (1, 10, 19)
         )
         if all(pixels[offset : offset + 3] == expected for offset in samples):
+            if width < 1280 or height < 720:
+                raise RuntimeError(
+                    f"Kiosk rendered at {width}x{height}; expected at least 1280x720."
+                )
             return
         time.sleep(2)
     raise RuntimeError(f"Kiosk did not render the expected test page (#{color}).")

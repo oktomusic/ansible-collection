@@ -1,0 +1,79 @@
+---
+- name: Install the tools to provision and run Thorium
+  community.general.apk:
+    name:
+      - bubblewrap
+      - debian-archive-keyring
+      - debootstrap
+      - unzip
+    state: present
+    no_cache: true
+
+- name: Create the standalone browser installation directory
+  ansible.builtin.file:
+    path: "{{ kiosk_thorium_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check for the installed Thorium release
+  ansible.builtin.stat:
+    path: "{{ kiosk_thorium_path }}"
+  register: kiosk_thorium_install
+
+- name: Stage and publish the pinned Thorium release
+  when:
+    - not kiosk_thorium_install.stat.exists
+    - not ansible_check_mode
+  vars:
+    kiosk_thorium_asset: "{{ kiosk_thorium_assets[kiosk_apk_arch.stdout] }}"
+    kiosk_thorium_archive: "thorium-browser_{{ kiosk_thorium_version }}_{{ kiosk_thorium_asset.variant }}.zip"
+  block:
+    - name: Create a private staging directory
+      ansible.builtin.tempfile:
+        state: directory
+        path: "{{ kiosk_thorium_path | dirname }}"
+        prefix: .thorium-
+      register: kiosk_thorium_stage
+
+    - name: Download the verified Thorium release archive
+      ansible.builtin.get_url:
+        url: "https://github.com/gz83/thorium/releases/download/M{{ kiosk_thorium_version }}/{{ kiosk_thorium_archive }}"
+        dest: "{{ kiosk_thorium_stage.path }}/{{ kiosk_thorium_archive }}"
+        checksum: "sha256:{{ kiosk_thorium_asset.sha256 }}"
+        timeout: 60
+        mode: "0600"
+
+    - name: Create a directory for the extracted browser
+      ansible.builtin.file:
+        path: "{{ kiosk_thorium_stage.path }}/browser"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Extract the standalone browser
+      ansible.builtin.unarchive:
+        src: "{{ kiosk_thorium_stage.path }}/{{ kiosk_thorium_archive }}"
+        dest: "{{ kiosk_thorium_stage.path }}/browser"
+        remote_src: true
+
+    - name: Publish the complete browser installation
+      ansible.builtin.command:
+        argv:
+          - mv
+          - -T
+          - "{{ kiosk_thorium_stage.path }}/browser"
+          - "{{ kiosk_thorium_path }}"
+        creates: "{{ kiosk_thorium_path }}"
+  always:
+    - name: Remove the Thorium staging directory
+      ansible.builtin.file:
+        path: "{{ kiosk_thorium_stage.path }}"
+        state: absent
+      when: kiosk_thorium_stage.path is defined
+
+- name: Provision Thorium's isolated glibc runtime
+  ansible.builtin.include_tasks: thorium-runtime.yml
+  when: not ansible_check_mode

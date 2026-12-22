@@ -1,0 +1,16 @@
+---
+kiosk_thorium_version: "159.0.8154.74"
+kiosk_thorium_assets:
+  x86_64:
+    variant: SSE3
+    debian_arch: amd64
+    sha256: 6e72f8d65e85c45a05c2a2475328b9c5c989ea85b543f655ffcc148b444f648e
+  x86:
+    variant: i386
+    debian_arch: i386
+    sha256: 98830e1b76c19e0dcca41f7c1e892d4e35ec361ecde6c0e14d11b095fe91aa2f
+kiosk_thorium_path: "/opt/oktomusic-kiosk/thorium-{{ kiosk_thorium_version }}"
+kiosk_thorium_runtime: "{{ kiosk_thorium_path | dirname }}/debian-bookworm"
+kiosk_browser_paths:
+  thorium: /usr/local/bin/oktomusic-thorium
+  chromium: /usr/bin/chromium

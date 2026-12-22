@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Boot Alpine into a Firefox ESR kiosk with a configurable URL and a persistent profile.
+- Boot Alpine into a Wayland kiosk with a configurable URL and persistent browser profiles.
+- Default to pinned standalone Thorium on x86 and x86_64, with Alpine Chromium as an x86_64 option.
 
 ## 1.0.0
 

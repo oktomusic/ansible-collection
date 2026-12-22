@@ -1,9 +1,16 @@
 ---
 argument_specs:
   main:
-    short_description: Boot Alpine Linux into a Firefox ESR kiosk.
+    short_description: Boot Alpine Linux into a Wayland browser kiosk.
     options:
       kiosk_url:
         type: str
-        description: HTTP or HTTPS URL opened by Firefox ESR.
+        description: HTTP or HTTPS URL opened by the kiosk browser.
         default: https://afcms.dev
+      kiosk_browser:
+        type: str
+        description: Standalone Thorium, or Alpine's Chromium package on x86_64.
+        default: thorium
+        choices:
+          - thorium
+          - chromium
