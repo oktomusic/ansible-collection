@@ -46,8 +46,9 @@ jobs:
 
   alpine:
     name: Alpine VM (${{ matrix.arch }}, ${{ matrix.browser }})
-    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: 25
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    # Thorium bootstraps a Debian runtime inside the guest, which is slow without KVM.
+    timeout-minutes: ${{ matrix.browser == 'thorium' && 40 || 25 }}
     permissions:
       contents: read
     env:
@@ -82,9 +83,16 @@ jobs:
         run: |
           sudo apt-get update
           if [[ "$ALPINE_ARCH" == aarch64 ]]; then
-            sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils ipxe-qemu
+            sudo apt-get install -y --no-install-recommends \
+              qemu-system-arm qemu-efi-aarch64 qemu-utils ipxe-qemu seabios
           else
             sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+          fi
+
+      - name: Enable KVM access when available
+        run: |
+          if [[ -c /dev/kvm && ! -w /dev/kvm ]]; then
+            sudo chown "$(id -u)" /dev/kvm
           fi
 
       - name: Install Alpine and verify the kiosk role

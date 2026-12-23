@@ -35,6 +35,8 @@ PACKAGES = ("cage", "greetd", "seatd", "wayland-utils")
 HOST = "oktomusic-vm"
 ARCHITECTURES = ("x86_64", "x86", "aarch64")
 ARM_FIRMWARE = Path("/usr/share/AAVMF")
+# On runners without KVM, the ARM installer can still be booting after two minutes.
+BOOT_TIMEOUT = 300
 
 
 def run(*command, **kwargs):
@@ -87,16 +89,23 @@ def qemu(state, arch, network, *args, **kwargs):
             "-drive",
             "if=pflash,unit=1,format=raw,file=efi-vars.fd",
         ]
+        # Give AAVMF an explicit path to Alpine's fallback EFI loader on the disk.
+        disk_args = [
+            "-drive",
+            "file=alpine.qcow2,if=none,id=system,format=qcow2",
+            "-device",
+            "virtio-blk-pci,drive=system,bootindex=1",
+        ]
     else:
         machine = ["qemu-system-x86_64", "-machine", "accel=kvm:tcg"]
+        disk_args = ["-drive", "file=alpine.qcow2,if=virtio,format=qcow2"]
     command = [
         *machine,
         "-m",
         "2048",
         "-smp",
         "2",
-        "-drive",
-        "file=alpine.qcow2,if=virtio,format=qcow2",
+        *disk_args,
         "-nic",
         network,
         "-monitor",
@@ -133,7 +142,7 @@ def await_console(stream, log, token, timeout):
 
 def installer_boot_args(state, arch, iso):
     if arch == "aarch64":
-        # Boot the ISO through UEFI and keep the installer-created EFI boot entry.
+        # Boot the UEFI installer before the system disk.
         shutil.copyfile(ARM_FIRMWARE / "AAVMF_VARS.fd", state / "efi-vars.fd")
         return (
             "-device",
@@ -192,7 +201,7 @@ def install_alpine(state, arch, iso):
             stderr=subprocess.STDOUT,
         ) as guest,
     ):
-        await_console(guest.stdout, log, b"login: ", 120)
+        await_console(guest.stdout, log, b"login: ", BOOT_TIMEOUT)
         guest.stdin.write(b"root\n")
         guest.stdin.flush()
         await_console(guest.stdout, log, b":~# ", 30)
@@ -255,7 +264,7 @@ def ssh(state, *args, **kwargs):
 
 
 def await_ssh(state, guest):
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + BOOT_TIMEOUT
     while guest.poll() is None and time.monotonic() < deadline:
         probe = ssh(state, "true", capture_output=True, text=True, timeout=8)
         if probe.returncode == 0:
@@ -316,7 +325,7 @@ def apply(state, *, test_url=None):
             "-m",
             "ansible.builtin.reboot",
             "-a",
-            "reboot_command=/sbin/reboot reboot_timeout=120",
+            f"reboot_command=/sbin/reboot reboot_timeout={BOOT_TIMEOUT}",
             env=env,
         )
 
