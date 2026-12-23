@@ -77,13 +77,18 @@ def installer_iso(arch):
 @contextmanager
 def qemu(state, arch, network, *args, **kwargs):
     if arch == "aarch64":
-        accel = "kvm:tcg" if platform.machine() == "aarch64" else "tcg"
+        kvm_available = platform.machine() == "aarch64" and os.access(
+            "/dev/kvm", os.R_OK | os.W_OK
+        )
+        accel = "kvm:tcg" if kvm_available else "tcg"
+        # EDK2 2025.11 can hang at boot with the LPA2 exposed by TCG's max CPU.
+        cpu = "max" if kvm_available else "cortex-a76"
         machine = [
             "qemu-system-aarch64",
             "-machine",
             f"virt,accel={accel}",
             "-cpu",
-            "max",
+            cpu,
             "-drive",
             f"if=pflash,unit=0,format=raw,readonly=on,file={ARM_FIRMWARE / 'AAVMF_CODE.fd'}",
             "-drive",
