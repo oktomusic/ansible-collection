@@ -18,3 +18,11 @@ kiosk_thorium_runtime: "{{ kiosk_thorium_path | dirname }}/debian-bookworm"
 kiosk_browser_paths:
   thorium: /usr/local/bin/oktomusic-thorium
   chromium: /usr/bin/chromium
+kiosk_pwa_policy_dirs:
+  thorium: "{{ kiosk_thorium_runtime }}/etc/thorium/policies/managed"
+  chromium: /etc/chromium/policies/managed
+# Thorium M159 i386 cannot lock its web-app database. Keep the URL kiosk on x86.
+kiosk_pwa_enabled: >-
+  {{ kiosk_apk_arch.stdout != 'x86'
+     and (kiosk_url is match('^https://')
+          or kiosk_url is match('^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?([/?#]|$)')) }}

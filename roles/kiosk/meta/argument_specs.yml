@@ -5,7 +5,7 @@ argument_specs:
     options:
       kiosk_url:
         type: str
-        description: HTTP or HTTPS URL opened by the kiosk browser.
+        description: HTTP or HTTPS URL opened by the kiosk browser and used for managed PWA installation on supported targets.
         default: https://afcms.dev
       kiosk_browser:
         type: str

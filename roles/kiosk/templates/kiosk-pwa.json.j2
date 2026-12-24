@@ -1,0 +1,9 @@
+{
+  "WebAppInstallForceList": [
+    {
+      "url": {{ kiosk_url | ansible.builtin.to_json }},
+      "default_launch_container": "window",
+      "create_desktop_shortcut": false
+    }
+  ]
+}

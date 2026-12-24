@@ -3,7 +3,7 @@
 
 import argparse
 import base64
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -17,13 +17,17 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urljoin
 
 from kiosk_check import (
-    COOKIE_ON_DISK,
+    CHECK_COOKIE,
     FIRST_VISIT,
+    FIXTURE_URL,
+    PAGE_IN_HISTORY,
+    PROFILE_ON_DISK,
+    PWA_MANIFEST_ID,
     RETURN_VISIT,
     await_page,
-    fixture_url,
 )
 
 TOOLS = Path(__file__).resolve().parent
@@ -235,7 +239,7 @@ def install_alpine(state, arch, iso):
             raise RuntimeError("The installer VM exited unsuccessfully.")
 
 
-def prepare_ssh(state, port, browser):
+def prepare_ssh(state, port, browser, *, kiosk_url):
     key = state / "id_ed25519"
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
     config = state / "ssh_config"
@@ -260,12 +264,38 @@ def prepare_ssh(state, port, browser):
         "ansible_ssh_common_args": shlex.join(["-F", str(config)]),
         "kiosk_browser": browser,
     }
+    if kiosk_url is not None:
+        guest_vars["kiosk_url"] = kiosk_url
     inventory = {"all": {"hosts": {HOST: guest_vars}}}
     (state / "inventory.json").write_text(json.dumps(inventory))
 
 
 def ssh(state, *args, **kwargs):
     return subprocess.run(("ssh", "-F", state / "ssh_config", HOST, *args), **kwargs)
+
+
+def install_kiosk_fixture(state):
+    ssh(
+        state,
+        "cat > /root/oktomusic-fixture.py",
+        input=(TOOLS / "kiosk_check.py").read_bytes(),
+        check=True,
+    )
+    ssh(
+        state,
+        "cat > /etc/init.d/oktomusic-fixture && "
+        "chmod 0755 /etc/init.d/oktomusic-fixture && rc-update add oktomusic-fixture default",
+        input=(
+            "#!/sbin/openrc-run\n"
+            "command=/usr/bin/python3\n"
+            "command_args=/root/oktomusic-fixture.py\n"
+            "command_background=true\n"
+            "pidfile=/run/oktomusic-fixture.pid\n"
+            "depend() { before greetd; }\n"
+        ),
+        text=True,
+        check=True,
+    )
 
 
 def await_ssh(state, guest):
@@ -278,7 +308,7 @@ def await_ssh(state, guest):
     raise RuntimeError("Could not connect to the installed Alpine guest over SSH.")
 
 
-def apply(state, *, test_url=None):
+def apply(state, *, test=False):
     # Install the artifact rather than adding source directories to Ansible's path.
     with tempfile.TemporaryDirectory(dir=CACHE) as build_dir:
         build = Path(build_dir)
@@ -305,14 +335,12 @@ def apply(state, *, test_url=None):
             state / "inventory.json",
             ROOT / "playbooks/kiosk.yml",
         )
-        if test_url is not None:
-            play += ("--extra-vars", json.dumps({"kiosk_url": test_url}))
         run(*play, env=env)
         ssh(state, "apk", "info", "--exists", *PACKAGES, check=True)
         print("Installed kiosk package versions:", flush=True)
         ssh(state, "apk", "list", "--installed", *PACKAGES, check=True)
 
-        if test_url is not None:
+        if test:
             rerun = subprocess.run(play, env=env, stdout=subprocess.PIPE, text=True)
             print(rerun.stdout, end="", flush=True)
             rerun.check_returncode()
@@ -335,24 +363,40 @@ def apply(state, *, test_url=None):
         )
 
 
-def verify_kiosk(state, guest, browser):
+def verify_kiosk(state, guest, browser, *, use_fixture, expect_pwa):
     try:
+        if not use_fixture:
+            ssh(
+                state,
+                "/usr/bin/python3",
+                "-",
+                browser,
+                input=PAGE_IN_HISTORY,
+                text=True,
+                timeout=135,
+                check=True,
+            )
+            print("Verified a web page load in the kiosk browser profile.", flush=True)
+            return
+
         await_page(state, guest, FIRST_VISIT)
-        # Cookies are persisted asynchronously; only restart after the write.
+        # Wait for the manifest-based install and cookie write before restarting.
         ssh(
             state,
             "/usr/bin/python3",
             "-",
             browser,
-            input=COOKIE_ON_DISK,
+            urljoin(FIXTURE_URL, PWA_MANIFEST_ID),
+            str(expect_pwa).lower(),
+            input=PROFILE_ON_DISK,
             text=True,
             timeout=75,
             check=True,
         )
-        print(
-            "Verified the fullscreen kiosk after boot. Restarting the session...",
-            flush=True,
-        )
+        if expect_pwa:
+            print("Verified the managed PWA install in the kiosk profile.", flush=True)
+        print("Verified the fullscreen kiosk. Restarting the session...", flush=True)
+        ssh(state, "touch", CHECK_COOKIE, check=True)
         ssh(
             state,
             'pkill -TERM -u "$(id -u oktomusic-kiosk)" -x cage',
@@ -368,12 +412,15 @@ def verify_kiosk(state, guest, browser):
         raise
 
 
-def boot(arch, port, browser, *, test):
+def boot(arch, port, browser, *, test, kiosk_url):
     iso = installer_iso(arch)
+    use_fixture = test and kiosk_url is None
     with tempfile.TemporaryDirectory(prefix=f"{arch}-", dir=CACHE) as guest_dir:
         state = Path(guest_dir)
         try:
-            prepare_ssh(state, port, browser)
+            prepare_ssh(
+                state, port, browser, kiosk_url=FIXTURE_URL if use_fixture else kiosk_url
+            )
             print(
                 f"Installing Alpine {ALPINE_VERSION} ({arch}) with setup-alpine...",
                 flush=True,
@@ -393,20 +440,17 @@ def boot(arch, port, browser, *, test):
             else:
                 # With virtio-vga, GTK's small boot window overrides the preferred mode.
                 display_devices = ("-device", "VGA,xres=1600,yres=900")
-            with (
-                fixture_url() if test else nullcontext() as test_url,
-                qemu(
-                    state,
-                    arch,
-                    f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22",
-                    "-display",
-                    "none" if test else "gtk",
-                    *display_devices,
-                    "-serial",
-                    "file:guest.log",
-                    *(("-qmp", "unix:qmp.sock,server=on,wait=off") if test else ()),
-                ) as guest,
-            ):
+            with qemu(
+                state,
+                arch,
+                f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22",
+                "-display",
+                "none" if test else "gtk",
+                *display_devices,
+                "-serial",
+                "file:guest.log",
+                *(("-qmp", "unix:qmp.sock,server=on,wait=off") if test else ()),
+            ) as guest:
                 await_ssh(state, guest)
                 guest_arch = ssh(
                     state,
@@ -432,9 +476,13 @@ def boot(arch, port, browser, *, test):
                             raise RuntimeError(
                                 f"Expected {package} to be absent on the base guest."
                             )
-                apply(state, test_url=test_url)
+                if use_fixture:
+                    install_kiosk_fixture(state)
+                apply(state, test=test)
                 if test:
-                    verify_kiosk(state, guest, browser)
+                    verify_kiosk(
+                        state, guest, browser, use_fixture=use_fixture, expect_pwa=arch != "x86"
+                    )
                 else:
                     print(
                         f"SSH: {shlex.join(['ssh', '-F', str(state / 'ssh_config'), HOST])}"
@@ -460,7 +508,7 @@ def main():
     default_arch = "aarch64" if platform.machine() == "aarch64" else "x86_64"
     for action, help_text in (
         ("start", "Install a VM, apply the role and show the kiosk after reboot"),
-        ("test", "Verify kiosk boot and browser profile persistence headlessly"),
+        ("test", "Verify kiosk boot headlessly (uses a test fixture by default)"),
     ):
         command = commands.add_parser(action, help=help_text)
         command.add_argument(
@@ -478,6 +526,11 @@ def main():
         command.add_argument(
             "--port", type=int, default=2222, help="Local SSH port (default: 2222)"
         )
+        command.add_argument(
+            "--kiosk-url",
+            metavar="URL",
+            help="Open an HTTP(S) URL instead of the role default (start) or the test fixture (test)",
+        )
     commands.add_parser(
         "apply", help="Reapply the role and reboot a running VM"
     ).add_argument("guest_dir", type=Path)
@@ -491,7 +544,17 @@ def main():
                 parser.error("--port must be between 1024 and 65535")
             if args.browser == "chromium" and args.arch == "x86":
                 parser.error("--browser chromium requires --arch aarch64 or x86_64")
-            boot(args.arch, args.port, args.browser, test=args.action == "test")
+            if args.kiosk_url is not None and not re.fullmatch(
+                r"https?://[^/\s?#]+[^\s]*", args.kiosk_url
+            ):
+                parser.error("--kiosk-url must be an HTTP or HTTPS URL without whitespace")
+            boot(
+                args.arch,
+                args.port,
+                args.browser,
+                test=args.action == "test",
+                kiosk_url=args.kiosk_url,
+            )
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:

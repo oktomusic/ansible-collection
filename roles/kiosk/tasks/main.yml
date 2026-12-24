@@ -51,6 +51,32 @@
     no_cache: true
   when: kiosk_browser == 'chromium'
 
+- name: Configure managed PWA installation
+  when: kiosk_pwa_enabled
+  block:
+    - name: Create the browser's managed policy directory
+      ansible.builtin.file:
+        path: "{{ kiosk_pwa_policy_dirs[kiosk_browser] }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the managed PWA policy
+      ansible.builtin.template:
+        src: kiosk-pwa.json.j2
+        dest: "{{ kiosk_pwa_policy_dirs[kiosk_browser] }}/oktomusic-kiosk.json"
+        owner: root
+        group: root
+        mode: "0644"
+
+- name: Remove the kiosk PWA policy when disabled or switching browsers
+  ansible.builtin.file:
+    path: "{{ item.value }}/oktomusic-kiosk.json"
+    state: absent
+  loop: "{{ kiosk_pwa_policy_dirs | ansible.builtin.dict2items }}"
+  when: not kiosk_pwa_enabled or item.key != kiosk_browser
+
 - name: Configure udev for Wayland device discovery
   ansible.builtin.command: setup-devd udev
   args:

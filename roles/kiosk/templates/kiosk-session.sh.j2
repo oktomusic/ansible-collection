@@ -21,7 +21,12 @@ trap '
 while :; do
     cage -- {{ kiosk_browser_paths[kiosk_browser] | ansible.builtin.quote }} \
         --ozone-platform=wayland --no-first-run --no-default-browser-check \
-        --user-data-dir="$HOME/{{ kiosk_browser }}" --kiosk {{ kiosk_url | ansible.builtin.quote }} \
+        --user-data-dir="$HOME/{{ kiosk_browser }}" --profile-directory=Default \
+{% if kiosk_pwa_enabled %}
+        --kiosk {{ ('--app=' ~ kiosk_url) | ansible.builtin.quote }} \
+{% else %}
+        --kiosk {{ kiosk_url | ansible.builtin.quote }} \
+{% endif %}
         >"$HOME/session.log" 2>&1 &
     cage_pid=$!
     wait "$cage_pid" || :

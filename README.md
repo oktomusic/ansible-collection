@@ -61,9 +61,12 @@ The guest defaults to `aarch64` on ARM64 hosts and `x86_64` on x86 hosts.
 Pass `--arch aarch64` to emulate ARM64 on x86, `--arch x86` for a 32-bit
 guest, `--browser chromium` on either 64-bit guest, or `--port 2223` if local
 port 2222 is busy.
+Pass `--kiosk-url 'https://music.example.org/'` to open a specific page. A
+server running on the VM host can be reached from inside the guest at
+`10.0.2.2`; `localhost` refers to the guest itself.
 The launcher prints commands to SSH into the guest or reapply the role and
-reboot on the same disk. Closing the window or pressing Ctrl+C discards that
-disk and its browser profile; the installer ISO stays cached.
+reboot on the same disk with the chosen URL. Closing the window or pressing
+Ctrl+C discards that disk and its browser profile; the installer ISO stays cached.
 
 ## Apply to an existing Alpine host
 
@@ -84,6 +87,16 @@ To use Alpine's Chromium on an `x86_64` or `aarch64` target, add
 the kiosk or pick up a changed browser or URL. The role does not reboot the
 target itself.
 
+On `x86_64` and `aarch64`, the browser uses the same `kiosk_url` for fullscreen
+display and managed PWA installation. The page must provide an installable
+manifest. Installation is enabled for HTTPS and for HTTP on `localhost`,
+`127.0.0.1`, or `[::1]`; other HTTP URLs are display-only. The kiosk opens the
+page fullscreen while installation is pending.
+On 32-bit `x86`, the pinned Thorium build cannot lock its web-app database,
+so the kiosk opens the URL without installing it.
+See [PWA provisioning](docs/chromium-pwa-provisioning.md) for how to verify the
+installed app.
+
 The locked controller environment already includes `community.general`.
 When installing the collection outside that environment, omit `--no-deps`
 so Galaxy can install that dependency if needed.
@@ -100,7 +113,19 @@ uv run --locked python tools/alpine-vm/vm.py test --arch aarch64
 uv run --locked python tools/alpine-vm/vm.py test --arch aarch64 --browser chromium
 ```
 
-CI runs the same commands. Each headless VM test starts with a clean guest,
-applies the built collection with a local test URL, and checks that a second
-apply makes no changes. It then verifies the rendered page after boot and
-checks that the browser still has the page's cookie after a kiosk restart.
+CI runs the same commands. By default, each headless VM test starts with a clean
+guest, applies the built collection with a local test URL, and checks that a second
+apply makes no changes. It then verifies the rendered page and, on 64-bit
+guests, a manifest-based PWA install in the kiosk profile. It also checks
+that the browser still has the page's cookie after a kiosk restart.
+
+For a headless smoke test against your own page, run:
+
+```sh
+uv run --locked python tools/alpine-vm/vm.py test --kiosk-url 'https://music.example.org/'
+```
+
+With a custom URL the test still checks that the role can be reapplied without
+changes, then checks that the kiosk browser records a successful page load
+(redirects are allowed). The fullscreen, PWA installation, and cookie checks
+require the default fixture.
